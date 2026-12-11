@@ -2,6 +2,7 @@ import { MODULE_BY_KEY } from '@/data/modules'
 import { allRows, listRows, resetRows, saveRows } from '@/data/local-store'
 import type { ActionResult, EntryRow, ModuleMeta, OverviewResult, PageResult } from '@/data/types'
 import { domainFor } from '@/domain'
+import { startCsvDownload, type CsvDownloadJob } from '@/api/download-service'
 
 // 会写进数据的「往回走」动作：命中就把这条记录标成异常态，看板上能一眼看出来。
 const NEGATIVE_ACTIONS = ['撤回', '撤销', '作废', '拒绝', '驳回', '停用', '忽略', '下线', '回滚']
@@ -103,17 +104,19 @@ export function exportEntries(
   return { filename: `${meta.key}.csv`, content: `\uFEFF${lines.join('\n')}` }
 }
 
-export function downloadEntries(key: string, filters: Record<string, string> = {}): void {
-  const { filename, content } = exportEntries(key, filters)
-  const blob = new Blob([content], { type: 'text/csv;charset=utf-8' })
-  const url = URL.createObjectURL(blob)
-  const anchor = document.createElement('a')
-  anchor.href = url
-  anchor.download = filename
-  document.body.appendChild(anchor)
-  anchor.click()
-  document.body.removeChild(anchor)
-  URL.revokeObjectURL(url)
+/**
+ * 全量/筛选导出：立即返回下载任务。点击关键路径只做行读取与入队，
+ * 4300 行的 CSV 序列化在分块任务片中完成，避免阻塞页面定时任务。
+ */
+export function downloadEntries(key: string, filters: Record<string, string> = {}): CsvDownloadJob {
+  const meta = moduleMeta(key)
+  const rows = filterRows(listRows(key), filters)
+  return startCsvDownload({
+    filename: `${meta.key}.csv`,
+    rows,
+    fields: [...meta.fields, 'status'],
+    triggeredAt: typeof performance !== 'undefined' ? performance.now() : Date.now(),
+  })
 }
 
 export function loadOverview(): OverviewResult {

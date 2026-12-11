@@ -70,3 +70,60 @@ npm run build
 - 状态流转由 `local-service.ts` 统一落盘，模块级字段校验和动作规则在
   `frontend/src/domain/<模块>.ts`，共享页面不写业务判断。
 - 想回到初始数据：清掉浏览器里 `eco-monitor:entries` 这一项，或调用 `resetModule(模块)`。
+
+## 碳储量发布单与年度汇总采用
+
+碳储量模块在通用工作台之外新增了一套「碳库发布单 → 文件交付 → 年度汇总采用 →
+历史发布归档」的本地业务链路（纯前端、localStorage 持久化，刷新/跨页面仍在）：
+
+- `src/domain/carbon-release.ts`：发布单/更正/快照/采用/回执的领域规则
+  （原子快照、更正冲突闸门、采用闸门、历史发布辨认标签、指纹）。
+- `src/data/carbon-release-store.ts`：发布单、冻结快照、更正事件、采用记录、
+  文件回执的持久化与分阶段生成流水线。
+- `src/components/CarbonReleasePanel.vue`：碳储量页的提交发布单、发起更正、
+  审核员「本次可采用 / 历史发布」辨认、全部发布单与下载。
+- `src/components/SummaryAdoptionPanel.vue`：年度汇总页（年报入口）的采用候选、
+  不可变采用记录、历史发布档案与再次打开/下载。
+- `src/components/ReleaseDetailModal.vue`：发布单详情（原编号、修订版、行数、
+  指纹、更正冲突原因、采用与回执）。
+- 存储键：`eco-monitor:carbon-releases:v1`、`eco-monitor:carbon-snapshots:v1`、
+  `eco-monitor:carbon-adoptions:v1`、`eco-monitor:carbon-corrections:v1`、
+  `eco-monitor:carbon-receipts:v1`（与 `eco-monitor:entries` 分开，重置互不影响）。
+
+关键业务约束：
+
+1. 一张发布单 = 一套完整估算；快照在一次同步读取中深拷贝完成，占用的 4300 行
+   只来自同一版本，绝不跨更正拼行。
+2. 生成到一半若有更正生效（更正序号超过开单基准），发布单判为「更正冲突」、
+   不交付、无可用快照，年度汇总不能采用；可「按更正后版本重新生成同号发布」，
+   发布编号不变、修订号递增。
+3. 只有已足额交付且快照完整、基准不落后于已生效更正的发布才能被年度汇总采用；
+   采用只写独立的采用记录，不改动年度汇总登记行的状态（原有「待确认」项保持待确认）。
+4. 已采用的发布单永久保留原发布编号与当时冻结内容（含指纹）；同号发布在更正前后
+   交错时，用修订号、交付时间、指纹与「历史发布 / 本次可采用」标签区分。
+5. 每次真实下载（全库 `carbon.csv` 或某发布单的冻结文件）都会登记文件回执
+   （文件名、条数、末条编号、字节数、指纹、时间），供跨页面核对「文件接收 + 随后采用」。
+
+### 全库下载的 20ms 交互性能
+
+4300 行全库 CSV 不再在点击任务里同步拼接：`src/utils/csv.ts` 把序列化切成
+64 行左右的小批次，批次之间通过 `MessageChannel` 让出主线程；
+`src/api/download-service.ts` 的点击处理只做「读取行 + 入队」并同步返回任务，
+Blob/锚点下载在分块编制完成后才执行。工作台导出按钮的 busy 状态直接操作 DOM，
+不引入响应式重渲染，避免触发含 4300 行大表的整页 patch。点击触发到页面下一个
+定时任务（探针/`src/data/scheduler.ts` 心跳）之间的关键路径为毫秒级。
+
+### 页面自动化 API
+
+`src/api/automation.ts` 在 `window.ecoMonitor`（别名 `window.__ecoMonitor`、
+`window.__carbonRelease`）暴露确定性接口，例如：
+
+```js
+window.ecoMonitor.carbon.seedLibrary({ count: 4300 })      // 播种 4300 条碳库
+window.ecoMonitor.carbon.releases.submit({ year: '2026' }) // 提交发布单
+window.ecoMonitor.carbon.corrections.apply({})             // 发起更正并生效
+window.ecoMonitor.carbon.adoption.adopt(id, { year: '2026' })
+window.ecoMonitor.carbon.receipts.list()
+window.ecoMonitor.scheduler.snapshot()                     // 心跳/滞后指标
+```
+

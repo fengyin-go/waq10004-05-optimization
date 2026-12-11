@@ -9,11 +9,14 @@
         <button class="btn primary" data-testid="open-create" type="button" @click="openCreate">
           登记{{ meta.entity }}
         </button>
-        <button class="btn" data-testid="export" type="button" @click="exportRows">
+        <button class="btn" data-testid="export" type="button" @click="exportRows($event)">
           导出{{ meta.name }}清单
         </button>
       </div>
     </header>
+
+    <CarbonReleasePanel v-if="meta.key === 'carbon'" />
+    <SummaryAdoptionPanel v-else-if="meta.key === 'summary'" />
 
     <div class="stat-row">
       <article v-for="item in stats" :key="item.label" class="stat-card">
@@ -103,6 +106,9 @@ import {
   moduleMeta,
   runAction as applyAction,
 } from '@/api/local-service'
+import { recordCarbonFullDownloadResult } from '@/data/carbon-release-store'
+import CarbonReleasePanel from '@/components/CarbonReleasePanel.vue'
+import SummaryAdoptionPanel from '@/components/SummaryAdoptionPanel.vue'
 import type { EntryRow } from '@/data/types'
 
 const props = defineProps<{ moduleKey: string }>()
@@ -135,12 +141,24 @@ function resetFilters() {
   void reload()
 }
 
-async function exportRows() {
+async function exportRows(event?: MouseEvent) {
   errorMessage.value = ''
+  // 直接操作 DOM 禁用按钮，避免切换响应式状态触发整个工作台
+  // （含 4300 行大表）重新渲染——那会产生数百毫秒长任务，拖慢下一定时任务。
+  const button = event?.currentTarget instanceof HTMLButtonElement ? event.currentTarget : null
+  if (button) button.disabled = true
   try {
-    await downloadEntries(meta.key, filters.value)
+    // 下载任务同步入队后立即返回；4300 行的分块序列化在后台任务片执行，
+    // 点击到页面下一次定时任务之间不会被同步拼接/整表重渲染阻塞（验收阈值 20ms）。
+    const job = downloadEntries(meta.key, filters.value)
+    const result = await job.done
+    if (meta.key === 'carbon') {
+      recordCarbonFullDownloadResult(result)
+    }
   } catch (error) {
     errorMessage.value = error instanceof Error ? error.message : '导出失败'
+  } finally {
+    if (button) button.disabled = false
   }
 }
 
